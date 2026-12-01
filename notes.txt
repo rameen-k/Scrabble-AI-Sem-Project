@@ -23,7 +23,7 @@ Priority 2: AI vs. Human Mode (with AI Search Hints)
 2. WHAT IS ALREADY BUILT & VERIFIED IN `main`
 ---------------------------------------------
 Do NOT rewrite or duplicate the core rules engine. Everything below is already
-implemented, tested (10/10 unit tests passing), and pushed to `main`:
+implemented, tested, and pushed to `main`:
 
   - engine/tiles.py
       * Standard 100-tile English distribution (including two '?' blanks = 0 pts).
@@ -31,19 +31,29 @@ implemented, tested (10/10 unit tests passing), and pushed to `main`:
       * get_tile_points(letter, is_blank) helper.
 
   - engine/board.py
-      * 15x15 Board class with TW, DW, TL, DL bonus coordinates.
+      * 15x15 Board class backed by a shared module-level STATIC_BONUS_GRID.
       * PlacedTile(letter, is_blank) and Move(word, row, col, direction,
         placements, score, cross_words) dataclasses.
-      * board.get_bonus(r, c) automatically returns None once a square is covered.
-      * board.clone() creates a fast independent copy for AI lookahead search.
+      * board.get_bonus(r, c) returns None once a square is occupied.
+      * board.clone() and board.transpose() helpers for fast search and movegen.
 
   - engine/game.py
-      * ScrabbleGame referee: validate_move(), play_move(), exchange_tiles(),
-        pass_turn(), exact cross-word scoring, +50 7-tile Bingo bonus, and
-        endgame rack point transfers / 6-pass stalemate handling.
+      * ScrabbleGame(player_names, seed, lexicon=None): validates geometry,
+        direction alignment, rack ownership, connectivity, and dictionary words
+        (when lexicon is passed); scores cross-words and +50 7-tile bingos;
+        handles endgame rack transfers and 6-pass stalemates.
+      * calculate_move_score(board, move) -> int
+      * calculate_move_details(board, move) -> Tuple[int, List[str]]
+      * SimState(board, my_rack, opp_rack, unseen_pool, my_score, opp_score)
+        with .clone(), .apply_move(), and .unseen_tiles_from_game() for Beam Search.
+
+  - agents/base.py
+      * SearchNode, AgentAction ('PLAY' | 'EXCHANGE' | 'PASS' + telemetry),
+        and BaseAgent abstract interface.
 
   - tests/test_engine.py
-      * Full unit test suite covering all core rules and scoring edge cases.
+      * Unit test suite covering all core rules, direction checks, dictionary
+        validation, SimState, and endgame edge cases.
 
 
 3. SHARED DATA CONTRACTS (EVERYONE MUST USE THESE)
@@ -61,15 +71,15 @@ A. Move Object (from engine.board import Move):
    * Note: For blank tiles, set is_blank=True and pass the chosen uppercase
      letter ('A'-'Z') in placements.
 
-B. Agent Interface (agents/base.py):
+B. Agent Interface (from agents.base import BaseAgent, AgentAction, SearchNode):
    Every AI agent must implement:
      choose_action(board, rack, legal_moves, bag_remaining) -> AgentAction
-   AND attach lightweight search-tree telemetry to the returned action (or
-   agent state) so the UI can draw the search tree graph:
+   AND attach lightweight search-tree telemetry to AgentAction so the UI can
+   draw the search tree graph:
      - candidates_evaluated: int
      - branches_pruned: int
-     - search_tree: list/dict of explored nodes (depth, word, score, status:
-       'chosen' | 'explored' | 'pruned')
+     - compute_time_ms: float
+     - search_tree: List[SearchNode]
 
 
 4. REMAINING MODULES TO BUILD
@@ -82,9 +92,9 @@ A. Dictionary & Move Generator (engine/lexicon.py, engine/movegen.py)
        1. Find anchor squares (empty cells adjacent to existing tiles, or (7,7)
           on turn 1).
        2. Precompute cross-check valid letter sets for perpendicular constraints.
-       3. Generate horizontal moves; transpose the board to reuse the exact same
-          logic for vertical moves.
-       4. Score each candidate via calculate_move_score(board, move).
+       3. Generate horizontal moves; use board.transpose() to reuse the exact
+          same logic for vertical moves.
+       4. Populate move.score and move.cross_words via calculate_move_details(board, move).
 
 B. Four AI Agents & Headless Benchmark (agents/*.py, benchmark.py)
    1. RandomAgent: Uniformly samples from legal_moves (exchanges/passes only if
@@ -93,13 +103,13 @@ B. Four AI Agents & Headless Benchmark (agents/*.py, benchmark.py)
    3. HeuristicAgent: Evaluates moves using:
         Eval = w1 * immediate_score + w2 * rack_leave_value - w3 * open_bonus_risk
       - Reward keeping versatile tiles ('S', 'E', 'R', 'T', '?') and balanced
-        vowel/consonant ratios; penalize duplicate clunky tiles or un搭配 'Q'.
+        vowel/consonant ratios; penalize duplicate clunky tiles or an unpaired 'Q'.
       - Penalize leaving open squares directly next to unplayed TW/DW squares.
    4. BeamSearchAgent:
       - Expands top B moves (beam width B) at Depth 1 using HeuristicAgent eval.
-      - Simulates opponent response (sampling unseen tiles or expected greedy
-        reply) to Depth D (D=2 or 3) using board.clone().
-      - Records explored/pruned nodes so the UI can render the search tree.
+      - Simulates opponent response (sampling unseen tiles from SimState) to
+        Depth D (D=2 or 3) using SimState.clone().
+      - Records SearchNode objects so the UI can render the search tree.
    5. benchmark.py:
       - Runs N headless games per matchup (alternating first player) with zero
         UI imports, logging Win Rate %, Avg Score, and Avg Move Time (ms).

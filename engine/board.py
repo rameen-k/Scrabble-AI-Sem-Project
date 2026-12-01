@@ -1,7 +1,7 @@
 """
 FILE PURPOSE:
-This file represents the 15x15 Scrabble board and the standard 'Move' package
-that all 4 team members pass between the engine, move generator, AI, and UI.
+Represents the 15x15 Scrabble board, static bonus square layout, and the shared
+Move structure passed between the engine, move generator, AI agents, and UI.
 """
 
 from dataclasses import dataclass, field
@@ -10,7 +10,6 @@ from typing import List, Optional, Tuple
 BOARD_SIZE = 15
 CENTER_SQUARE = (7, 7)
 
-# Official 15x15 Scrabble bonus square coordinates
 BONUS_COORDS = {
     'TW': {(0, 0), (0, 7), (0, 14), (7, 0), (7, 14), (14, 0), (14, 7), (14, 14)},
     'DW': {
@@ -31,43 +30,50 @@ BONUS_COORDS = {
     },
 }
 
+# Built once at module import and shared across all Board instances and clones
+STATIC_BONUS_GRID: Tuple[Tuple[Optional[str], ...], ...] = tuple(
+    tuple(
+        next((b_type for b_type, coords in BONUS_COORDS.items() if (r, c) in coords), None)
+        for c in range(BOARD_SIZE)
+    )
+    for r in range(BOARD_SIZE)
+)
+
 
 @dataclass(frozen=True)
 class PlacedTile:
-    letter: str             # Uppercase 'A'-'Z' (even if it came from a blank)
-    is_blank: bool = False  # True if this tile was played using a '?' blank
+    letter: str             # Uppercase 'A'-'Z'
+    is_blank: bool = False  # True if played using a '?' blank tile
 
 
 @dataclass
 class Move:
-    word: str                                            # Full main word formed (e.g., "QUIZ")
+    word: str                                            # Full main word formed
     row: int                                             # Starting row of main word (0-14)
     col: int                                             # Starting col of main word (0-14)
-    direction: str                                       # 'H' for Horizontal, 'V' for Vertical
+    direction: str                                       # 'H' (Horizontal) or 'V' (Vertical)
     placements: List[Tuple[int, int, str, bool]]         # Newly placed tiles: (row, col, letter, is_blank)
-    score: int = 0                                       # Total points scored by this move
-    cross_words: List[str] = field(default_factory=list) # Extra perpendicular words formed
+    score: int = 0                                         # Total points earned by this move
+    cross_words: List[str] = field(default_factory=list) # Perpendicular words formed
 
 
 class Board:
-    def __init__(self):
-        """Initializes an empty 15x15 tile grid and maps out all static bonus squares."""
-        self.grid: List[List[Optional[PlacedTile]]] = [
-            [None for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)
-        ]
-        self.bonuses: List[List[Optional[str]]] = [
-            [None for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)
-        ]
-        for bonus_type, coords in BONUS_COORDS.items():
-            for r, c in coords:
-                self.bonuses[r][c] = bonus_type
+    def __init__(self, grid: Optional[List[List[Optional[PlacedTile]]]] = None):
+        """Initializes a 15x15 board referencing the shared STATIC_BONUS_GRID."""
+        if grid is not None:
+            self.grid = grid
+        else:
+            self.grid: List[List[Optional[PlacedTile]]] = [
+                [None for _ in range(BOARD_SIZE)] for _ in range(BOARD_SIZE)
+            ]
+        self.bonuses = STATIC_BONUS_GRID
 
     def is_empty(self) -> bool:
-        """Returns True if no tiles have been placed on the center star (7, 7) yet."""
+        """Returns True if no tile has been placed on the center square (7, 7) yet."""
         return self.grid[CENTER_SQUARE[0]][CENTER_SQUARE[1]] is None
 
     def in_bounds(self, row: int, col: int) -> bool:
-        """Checks whether (row, col) sits inside the 15x15 board."""
+        """Checks whether (row, col) sits inside the 15x15 grid."""
         return 0 <= row < BOARD_SIZE and 0 <= col < BOARD_SIZE
 
     def get_tile(self, row: int, col: int) -> Optional[PlacedTile]:
@@ -77,7 +83,7 @@ class Board:
         return None
 
     def get_bonus(self, row: int, col: int) -> Optional[str]:
-        """Returns the bonus code ('TW', 'DW', 'TL', 'DL') only if the square is still unoccupied."""
+        """Returns the active bonus code ('TW', 'DW', 'TL', 'DL') only if the square is unoccupied."""
         if self.in_bounds(row, col) and self.grid[row][col] is None:
             return self.bonuses[row][col]
         return None
@@ -92,7 +98,13 @@ class Board:
             self.grid[r][c] = PlacedTile(letter=letter.upper(), is_blank=is_blank)
 
     def clone(self) -> "Board":
-        """Returns an independent copy of the board so AI search can simulate moves safely."""
-        new_board = Board()
-        new_board.grid = [row[:] for row in self.grid]
-        return new_board
+        """Fast shallow-row copy for AI lookahead search (PlacedTile is immutable)."""
+        return Board(grid=[row[:] for row in self.grid])
+
+    def transpose(self) -> "Board":
+        """Returns a new Board with rows and columns swapped so vertical moves can reuse horizontal search."""
+        transposed_grid = [
+            [self.grid[r][c] for r in range(BOARD_SIZE)]
+            for c in range(BOARD_SIZE)
+        ]
+        return Board(grid=transposed_grid)
