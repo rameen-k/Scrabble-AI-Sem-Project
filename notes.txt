@@ -1,0 +1,134 @@
+================================================================================
+SCRABBLE AI ENGINE & VISUALIZER — TEAM ARCHITECTURE & DESIGN NOTES
+================================================================================
+
+1. PROJECT VISION & PRIORITIES
+------------------------------
+We are building a 15x15 Scrabble AI workbench inspired by classic AI search
+visualizers (split-screen game state + live search tree expansion + metrics).
+
+Priority 1: AI vs. AI Mode
+  - Watch two AI agents compete full games while inspecting how each agent
+    evaluates candidate words, prunes weak branches, and selects its move.
+  - Run fast headless tournaments (benchmark.py) comparing win rates, average
+    scores, and decision times across all 4 agents.
+
+Priority 2: AI vs. Human Mode (with AI Search Hints)
+  - A human player plays on the 15x15 board against any selected AI agent.
+  - On the human's turn, clicking a Hint button runs the selected AI search
+    (Greedy, Heuristic, or Beam Search) on the human's rack, highlights the
+    best placement on the board, and displays the search tree + score breakdown.
+
+
+2. WHAT IS ALREADY BUILT & VERIFIED IN `main`
+---------------------------------------------
+Do NOT rewrite or duplicate the core rules engine. Everything below is already
+implemented, tested (10/10 unit tests passing), and pushed to `main`:
+
+  - engine/tiles.py
+      * Standard 100-tile English distribution (including two '?' blanks = 0 pts).
+      * TileBag class with draw(count), exchange(tiles), remaining(), is_empty().
+      * get_tile_points(letter, is_blank) helper.
+
+  - engine/board.py
+      * 15x15 Board class with TW, DW, TL, DL bonus coordinates.
+      * PlacedTile(letter, is_blank) and Move(word, row, col, direction,
+        placements, score, cross_words) dataclasses.
+      * board.get_bonus(r, c) automatically returns None once a square is covered.
+      * board.clone() creates a fast independent copy for AI lookahead search.
+
+  - engine/game.py
+      * ScrabbleGame referee: validate_move(), play_move(), exchange_tiles(),
+        pass_turn(), exact cross-word scoring, +50 7-tile Bingo bonus, and
+        endgame rack point transfers / 6-pass stalemate handling.
+
+  - tests/test_engine.py
+      * Full unit test suite covering all core rules and scoring edge cases.
+
+
+3. SHARED DATA CONTRACTS (EVERYONE MUST USE THESE)
+--------------------------------------------------
+A. Move Object (from engine.board import Move):
+   Move(
+       word="CAT",
+       row=7,
+       col=7,
+       direction="H",  # 'H' (Horizontal) or 'V' (Vertical)
+       placements=[(7, 7, 'C', False), (7, 8, 'A', False), (7, 9, 'T', False)],
+       score=10,
+       cross_words=[]
+   )
+   * Note: For blank tiles, set is_blank=True and pass the chosen uppercase
+     letter ('A'-'Z') in placements.
+
+B. Agent Interface (agents/base.py):
+   Every AI agent must implement:
+     choose_action(board, rack, legal_moves, bag_remaining) -> AgentAction
+   AND attach lightweight search-tree telemetry to the returned action (or
+   agent state) so the UI can draw the search tree graph:
+     - candidates_evaluated: int
+     - branches_pruned: int
+     - search_tree: list/dict of explored nodes (depth, word, score, status:
+       'chosen' | 'explored' | 'pruned')
+
+
+4. REMAINING MODULES TO BUILD
+-----------------------------
+A. Dictionary & Move Generator (engine/lexicon.py, engine/movegen.py)
+   - Load data/enable1.txt (plain newline-delimited uppercase words; keep loader
+     generic so NWL2023 can be swapped in via file path).
+   - Build a Trie (prefix tree) with is_word(word) and is_prefix(prefix).
+   - Implement Appel & Jacobson anchor + cross-check move generation:
+       1. Find anchor squares (empty cells adjacent to existing tiles, or (7,7)
+          on turn 1).
+       2. Precompute cross-check valid letter sets for perpendicular constraints.
+       3. Generate horizontal moves; transpose the board to reuse the exact same
+          logic for vertical moves.
+       4. Score each candidate via calculate_move_score(board, move).
+
+B. Four AI Agents & Headless Benchmark (agents/*.py, benchmark.py)
+   1. RandomAgent: Uniformly samples from legal_moves (exchanges/passes only if
+      no valid word exists).
+   2. GreedyAgent: Picks move with maximum immediate score.
+   3. HeuristicAgent: Evaluates moves using:
+        Eval = w1 * immediate_score + w2 * rack_leave_value - w3 * open_bonus_risk
+      - Reward keeping versatile tiles ('S', 'E', 'R', 'T', '?') and balanced
+        vowel/consonant ratios; penalize duplicate clunky tiles or un搭配 'Q'.
+      - Penalize leaving open squares directly next to unplayed TW/DW squares.
+   4. BeamSearchAgent:
+      - Expands top B moves (beam width B) at Depth 1 using HeuristicAgent eval.
+      - Simulates opponent response (sampling unseen tiles or expected greedy
+        reply) to Depth D (D=2 or 3) using board.clone().
+      - Records explored/pruned nodes so the UI can render the search tree.
+   5. benchmark.py:
+      - Runs N headless games per matchup (alternating first player) with zero
+        UI imports, logging Win Rate %, Avg Score, and Avg Move Time (ms).
+
+C. Split-Screen Visualizer & UI (ui/cli.py, ui/pygame_app.py)
+   Design layout modeled after our AI search tree demo:
+   - TOP BAR:
+       * Mode selector: [ AI vs AI ]  [ AI vs Human ]
+       * Search algorithm buttons: [ Random ] [ Greedy ] [ Heuristic ] [ Beam Search ]
+       * Playback controls: [ Play ] [ Step ] [ Reset ] + Speed slider
+       * Human Assist buttons (in AI vs Human): [ Hint: Greedy ] [ Hint: Heuristic ] [ Hint: Beam ]
+   - LEFT PANEL (15x15 Scrabble Board + Racks):
+       * Color-coded TW, DW, TL, DL squares, placed tiles (marking blanks),
+         current player racks, bag count, and ghost-tile preview for AI Hints.
+   - RIGHT PANEL (Search Tree Graph + Telemetry):
+       * Live Search Tree canvas: Root -> Depth 1 candidates -> Depth 2 beam
+         expansions; highlight chosen path in orange/gold, mark pruned/dead-end
+         nodes with 'X', and fade unchosen branches.
+       * Metric boxes below tree:
+         [ Nodes Evaluated ]  [ Branches Pruned ]  [ Eval Score / Time (ms) ]
+       * Bottom summary bar comparing agent average scores & win rates.
+
+
+5. GIT WORKFLOW RULES
+---------------------
+- Keep `engine/` completely free of `pygame` or `print()` statements so
+  headless benchmarks run at maximum speed.
+- Create a feature branch for your work (e.g., `git checkout -b feat/movegen`,
+  `feat/ai-agents`, or `feat/ui`), test locally, and open a PR into `main`.
+- Always run `python -m unittest discover -s tests` before pushing to confirm
+  core engine tests remain green.
+================================================================================
