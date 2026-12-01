@@ -9,7 +9,7 @@ visualizers (split-screen game state + live search tree expansion + metrics).
 
 Priority 1: AI vs. AI Mode
   - Watch two AI agents compete full games while inspecting how each agent
-    evaluates candidate words, prunes weak branches, and selects its move.
+    evaluates candidate words, retains top beam paths, and selects its move.
   - Run fast headless tournaments (benchmark.py) comparing win rates, average
     scores, and decision times across all 4 agents.
 
@@ -47,16 +47,54 @@ implemented, tested, and pushed to `main`:
       * SimState(board, my_rack, opp_rack, unseen_pool, my_score, opp_score)
         with .clone(), .apply_move(), and .unseen_tiles_from_game() for Beam Search.
 
-  - agents/base.py
+  - agents/base.py & agents/mock_agent.py
       * SearchNode, AgentAction ('PLAY' | 'EXCHANGE' | 'PASS' + telemetry),
         and BaseAgent abstract interface.
+      * MockAgent returning realistic fake SearchNode trees so UI development
+        never blocks on Beam Search.
 
   - tests/test_engine.py
       * Unit test suite covering all core rules, direction checks, dictionary
         validation, SimState, and endgame edge cases.
 
 
-3. SHARED DATA CONTRACTS (EVERYONE MUST USE THESE)
+3. CRITICAL DESIGN & ENGINEERING DECISIONS
+------------------------------------------
+A. Accurate AI Terminology (For UI Labels, Reports & Viva):
+   - Scrabble is an imperfect-information game (the opponent's rack and bag
+     order are hidden). Our Beam Search uses determinization: sampling plausible
+     opponent racks from SimState.unseen_tiles_from_game().
+   - In all reports, presentations, and UI captions, refer to this algorithm as:
+     "Beam Search with Determinization (Sampled Opponent Racks)"
+   - Clarify that "pruned" in our telemetry and tree graph means "fell outside
+     the top-B beam width" (beam truncation), not alpha-beta minimax pruning.
+
+B. Handling Blank Tiles ('?') in Move Generation:
+   - Two blanks in a rack multiply branching factor by 26^2 = 676 if expanded
+     blindly.
+   - Decision: Use cross-check sets + Trie child keys to restrict '?' expansion!
+     When expanding a '?' at square (r, c), only iterate over letters that are
+     BOTH present in the current Trie node's children AND allowed by square
+     (r, c)'s perpendicular cross-check set. Never iterate blindly over all 26
+     letters when the Trie or cross-check already eliminates them.
+
+C. Python Speed & Multiprocessing in Benchmarks:
+   - Pure Python Trie + Appel & Jacobson movegen runs ~15-40 ms/move, which
+     means 400+ benchmark games on a single CPU core can take several minutes.
+   - Use Python's `concurrent.futures.ProcessPoolExecutor` in `benchmark.py`
+     to run independent games in parallel across CPU cores. Keep game seeds
+     deterministic per game index so results remain 100% reproducible.
+
+D. De-Risking the UI Schedule:
+   - The Pygame split-screen visualizer is the highest schedule risk.
+   - Step 1: Build `ui/cli.py` first to verify live games end-to-end.
+   - Step 2: Build `ui/pygame_app.py` immediately against `agents/mock_agent.py`
+     (which generates realistic multi-depth `SearchNode` trees and telemetry)
+     so board rendering, search-tree drawing, and Hint buttons are finished in
+     parallel while Beam Search is still being tuned.
+
+
+4. SHARED DATA CONTRACTS (EVERYONE MUST USE THESE)
 --------------------------------------------------
 A. Move Object (from engine.board import Move):
    Move(
@@ -74,26 +112,28 @@ A. Move Object (from engine.board import Move):
 B. Agent Interface (from agents.base import BaseAgent, AgentAction, SearchNode):
    Every AI agent must implement:
      choose_action(board, rack, legal_moves, bag_remaining) -> AgentAction
-   AND attach lightweight search-tree telemetry to AgentAction so the UI can
-   draw the search tree graph:
+   AND attach search-tree telemetry to AgentAction so the UI can draw the
+   search tree graph:
      - candidates_evaluated: int
-     - branches_pruned: int
+     - branches_pruned: int        # Candidates that fell outside beam width B
      - compute_time_ms: float
      - search_tree: List[SearchNode]
 
 
-4. REMAINING MODULES TO BUILD
+5. REMAINING MODULES TO BUILD
 -----------------------------
 A. Dictionary & Move Generator (engine/lexicon.py, engine/movegen.py)
    - Load data/enable1.txt (plain newline-delimited uppercase words; keep loader
      generic so NWL2023 can be swapped in via file path).
-   - Build a Trie (prefix tree) with is_word(word) and is_prefix(prefix).
+   - Build a Trie (prefix tree) with is_word(word), is_prefix(prefix), and
+     get_node(prefix) so movegen can inspect valid next letters directly.
    - Implement Appel & Jacobson anchor + cross-check move generation:
        1. Find anchor squares (empty cells adjacent to existing tiles, or (7,7)
           on turn 1).
        2. Precompute cross-check valid letter sets for perpendicular constraints.
-       3. Generate horizontal moves; use board.transpose() to reuse the exact
-          same logic for vertical moves.
+       3. Generate horizontal moves (restricting '?' via Trie children &
+          cross-checks); use board.transpose() to reuse the exact same logic
+          for vertical moves.
        4. Populate move.score and move.cross_words via calculate_move_details(board, move).
 
 B. Four AI Agents & Headless Benchmark (agents/*.py, benchmark.py)
@@ -105,14 +145,16 @@ B. Four AI Agents & Headless Benchmark (agents/*.py, benchmark.py)
       - Reward keeping versatile tiles ('S', 'E', 'R', 'T', '?') and balanced
         vowel/consonant ratios; penalize duplicate clunky tiles or an unpaired 'Q'.
       - Penalize leaving open squares directly next to unplayed TW/DW squares.
-   4. BeamSearchAgent:
+   4. BeamSearchAgent (Beam Search with Determinization):
       - Expands top B moves (beam width B) at Depth 1 using HeuristicAgent eval.
-      - Simulates opponent response (sampling unseen tiles from SimState) to
-        Depth D (D=2 or 3) using SimState.clone().
-      - Records SearchNode objects so the UI can render the search tree.
+      - Samples plausible opponent racks from SimState.unseen_tiles_from_game()
+        and simulates opponent responses to Depth D (D=2 or 3) via SimState.clone().
+      - Records SearchNode objects ('chosen', 'explored', 'pruned' = fell outside
+        beam) so the UI can render the search tree.
    5. benchmark.py:
-      - Runs N headless games per matchup (alternating first player) with zero
-        UI imports, logging Win Rate %, Avg Score, and Avg Move Time (ms).
+      - Runs N headless games per matchup (alternating first player) using
+        ProcessPoolExecutor with zero UI imports, logging Win Rate %, Avg Score,
+        and Avg Move Time (ms).
 
 C. Split-Screen Visualizer & UI (ui/cli.py, ui/pygame_app.py)
    Design layout modeled after our AI search tree demo:
@@ -126,17 +168,17 @@ C. Split-Screen Visualizer & UI (ui/cli.py, ui/pygame_app.py)
          current player racks, bag count, and ghost-tile preview for AI Hints.
    - RIGHT PANEL (Search Tree Graph + Telemetry):
        * Live Search Tree canvas: Root -> Depth 1 candidates -> Depth 2 beam
-         expansions; highlight chosen path in orange/gold, mark pruned/dead-end
+         expansions; highlight chosen path in orange/gold, mark out-of-beam
          nodes with 'X', and fade unchosen branches.
        * Metric boxes below tree:
-         [ Nodes Evaluated ]  [ Branches Pruned ]  [ Eval Score / Time (ms) ]
+         [ Nodes Evaluated ]  [ Outside Beam ]  [ Eval Score / Time (ms) ]
        * Bottom summary bar comparing agent average scores & win rates.
 
 
-5. GIT WORKFLOW RULES
+6. GIT WORKFLOW RULES
 ---------------------
 - Keep `engine/` completely free of `pygame` or `print()` statements so
-  headless benchmarks run at maximum speed.
+  headless benchmarks and ProcessPoolExecutor run cleanly at maximum speed.
 - Create a feature branch for your work (e.g., `git checkout -b feat/movegen`,
   `feat/ai-agents`, or `feat/ui`), test locally, and open a PR into `main`.
 - Always run `python -m unittest discover -s tests` before pushing to confirm
