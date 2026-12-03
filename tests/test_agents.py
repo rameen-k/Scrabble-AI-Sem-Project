@@ -41,6 +41,33 @@ class TestBasicAgents(unittest.TestCase):
             action_pass = agent.choose_action(self.board, self.rack, [], bag_remaining=3)
             self.assertEqual(action_pass.action_type, "PASS")
 
+    def test_heuristic_prefers_keeping_s_and_blank_over_tiny_point_gain(self):
+        from agents.heuristic_agent import HeuristicAgent
+
+        agent = HeuristicAgent(seed=42)
+        rack = ["C", "A", "T", "S", "?", "D", "O"]
+        # "CAT" scores 10 and keeps 'S' and '?' (+35 leave value)
+        # "CATS" scores 12 (+2 raw pts) but wastes the 'S'
+        moves = [
+            Move("CAT", 7, 7, "H", [(7, 7, "C", False), (7, 8, "A", False), (7, 9, "T", False)], score=10),
+            Move("CATS", 7, 7, "H", [(7, 7, "C", False), (7, 8, "A", False), (7, 9, "T", False), (7, 10, "S", False)], score=12),
+        ]
+        action = agent.choose_action(self.board, rack, moves, bag_remaining=70)
+        self.assertEqual(action.move.word, "CAT")
+
+    def test_heuristic_avoids_opening_triple_word_square(self):
+        from agents.heuristic_agent import HeuristicAgent
+
+        agent = HeuristicAgent(seed=42)
+        rack = ["A", "T", "E", "R", "N", "L", "D"]
+        # Move 1 sits at (0, 6), right next to the (0, 7) Triple Word square!
+        risky_move = Move("AT", 0, 5, "H", [(0, 5, "A", False), (0, 6, "T", False)], score=10)
+        # Move 2 sits safely in the middle away from TW/DW squares
+        safe_move = Move("AT", 7, 6, "H", [(7, 6, "A", False), (7, 7, "T", False)], score=9)
+
+        action = agent.choose_action(self.board, rack, [risky_move, safe_move], bag_remaining=70)
+        self.assertEqual(action.move, safe_move)
+
 
 if __name__ == "__main__":
     unittest.main()
