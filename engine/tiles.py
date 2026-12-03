@@ -1,15 +1,16 @@
 """
 FILE PURPOSE:
-This file acts as the Scrabble tile bag. It knows how many of each letter exist
-in a standard 100-tile English set, how many points each letter is worth, and
-handles drawing or swapping tiles fairly.
+Manages the 100-tile English Scrabble bag and letter point values.
+Takes: An optional random seed, a count of tiles to draw, or a list of tiles to swap.
+Work: Creates all 100 standard tiles (including two '?' blanks worth 0 points),
+      shuffles them, deals tiles to refill racks, and handles tile exchanges.
+Returns: Lists of drawn/swapped letter strings, remaining tile counts, or integer point values.
 """
 
 import random
-from typing import List, Optional
 
 # Standard 100-tile English Scrabble distribution: 'LETTER': (count_in_bag, point_value)
-# '?' represents a blank tile (2 in the bag, worth 0 points).
+# NOTE: '?' represents a blank tile (2 in the bag, always worth 0 points).
 TILE_DISTRIBUTION = {
     'A': (9, 1),  'B': (2, 3),  'C': (2, 3),  'D': (4, 2),
     'E': (12, 1), 'F': (2, 4),  'G': (3, 2),  'H': (2, 4),
@@ -24,23 +25,35 @@ LETTER_POINTS = {letter: points for letter, (_, points) in TILE_DISTRIBUTION.ite
 
 
 def get_tile_points(letter: str, is_blank: bool = False) -> int:
-    """Returns the point score of a single tile (always 0 if it is a blank tile)."""
+    """
+    Returns the point value of a single Scrabble tile.
+    How it works: Checks if the tile is a blank first; otherwise looks up its letter score.
+    Returns: int (0 for blanks, or 1-10 for standard letters).
+    """
     if is_blank or letter == '?':
         return 0
     return LETTER_POINTS.get(letter.upper(), 0)
 
 
 class TileBag:
-    def __init__(self, seed: Optional[int] = None):
-        """Creates a shuffled 100-tile bag; pass a seed for repeatable AI tests."""
+    def __init__(self, seed: int | None = None):
+        """
+        Creates a shuffled 100-tile Scrabble bag.
+        How it works: Expands TILE_DISTRIBUTION into a list of 100 letters and shuffles it.
+        Returns: None.
+        """
         self.rng = random.Random(seed)
-        self.tiles: List[str] = []
+        self.tiles: list[str] = []
         for letter, (count, _) in TILE_DISTRIBUTION.items():
             self.tiles.extend([letter] * count)
         self.rng.shuffle(self.tiles)
 
-    def draw(self, count: int) -> List[str]:
-        """Draws up to 'count' tiles from the bag (returns fewer if bag is nearly empty)."""
+    def draw(self, count: int) -> list[str]:
+        """
+        Takes up to 'count' tiles from the top of the bag.
+        How it works: Slices the front of self.tiles without going past what is left.
+        Returns: list[str] of drawn letters (empty list if bag is empty or count <= 0).
+        """
         if count <= 0:
             return []
         actual_count = min(count, len(self.tiles))
@@ -48,22 +61,38 @@ class TileBag:
         self.tiles = self.tiles[actual_count:]
         return drawn
 
-    def exchange(self, tiles_to_return: List[str]) -> List[str]:
-        """Swaps a player's unwanted tiles for new ones (only allowed if 7+ tiles remain in bag)."""
+    def exchange(self, tiles_to_return: list[str]) -> list[str]:
+        """
+        Swaps unwanted rack tiles for fresh ones from the bag.
+        How it works: Draws replacement tiles first, then puts returned tiles back and reshuffles.
+        Returns: list[str] of newly drawn replacement letters.
+        """
+        # NOTE: Official Scrabble rules forbid exchanging when fewer than 7 tiles remain in the bag.
         if len(self.tiles) < 7:
-            raise ValueError("Rule violation: Cannot exchange tiles when fewer than 7 remain in the bag.")
+            raise ValueError("Cannot exchange tiles when fewer than 7 remain in the bag.")
         if not tiles_to_return:
             raise ValueError("Must select at least 1 tile to exchange.")
+        if len(tiles_to_return) > len(self.tiles):
+            raise ValueError("Cannot exchange more tiles than remain in the bag.")
 
+        # NOTE: Draw new tiles BEFORE returning old ones so the player cannot redraw their own tiles.
         new_tiles = self.draw(len(tiles_to_return))
         self.tiles.extend([t.upper() for t in tiles_to_return])
         self.rng.shuffle(self.tiles)
         return new_tiles
 
     def remaining(self) -> int:
-        """Returns how many tiles are still left inside the bag."""
+        """
+        Counts how many tiles are still left inside the bag.
+        How it works: Returns the current length of self.tiles.
+        Returns: int (0 to 100).
+        """
         return len(self.tiles)
 
     def is_empty(self) -> bool:
-        """Returns True when zero tiles remain in the bag."""
+        """
+        Checks whether the tile bag has run out of tiles.
+        How it works: Checks if self.tiles has length 0.
+        Returns: bool (True if empty, False otherwise).
+        """
         return len(self.tiles) == 0

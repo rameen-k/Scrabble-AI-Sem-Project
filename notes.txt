@@ -23,7 +23,7 @@ Priority 2: AI vs. Human Mode (with AI Search Hints)
 2. WHAT IS ALREADY BUILT & VERIFIED IN `main`
 ---------------------------------------------
 Do NOT rewrite or duplicate the core rules engine. Everything below is already
-implemented, tested, and pushed to `main`:
+implemented, tested (11/11 unit tests passing), and pushed to `main`:
 
   - engine/tiles.py
       * Standard 100-tile English distribution (including two '?' blanks = 0 pts).
@@ -43,7 +43,7 @@ implemented, tested, and pushed to `main`:
         (when lexicon is passed); scores cross-words and +50 7-tile bingos;
         handles endgame rack transfers and 6-pass stalemates.
       * calculate_move_score(board, move) -> int
-      * calculate_move_details(board, move) -> Tuple[int, List[str]]
+      * calculate_move_details(board, move) -> (int, list[str])
       * SimState(board, my_rack, opp_rack, unseen_pool, my_score, opp_score)
         with .clone(), .apply_move(), and .unseen_tiles_from_game() for Beam Search.
 
@@ -117,7 +117,7 @@ B. Agent Interface (from agents.base import BaseAgent, AgentAction, SearchNode):
      - candidates_evaluated: int
      - branches_pruned: int        # Candidates that fell outside beam width B
      - compute_time_ms: float
-     - search_tree: List[SearchNode]
+     - search_tree: list[SearchNode]
 
 
 5. REMAINING MODULES TO BUILD
@@ -183,4 +183,3 @@ C. Split-Screen Visualizer & UI (ui/cli.py, ui/pygame_app.py)
   `feat/ai-agents`, or `feat/ui`), test locally, and open a PR into `main`.
 - Always run `python -m unittest discover -s tests` before pushing to confirm
   core engine tests remain green.
-================================================================================
