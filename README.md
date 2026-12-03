@@ -26,4 +26,3 @@ scrabble_ai/
 ├── tests/
 │   └── test_engine.py        # Unit tests for core engine rules and edge casesSSS
 └── benchmark.py              # Headless multi-game tournament evaluator
-S

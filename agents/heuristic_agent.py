@@ -73,7 +73,9 @@ class HeuristicAgent(BaseAgent):
 
         # 3. Bonus-square control (penalize opening empty TW/DW squares next to placed tiles)
         danger_penalty = 0.0
-        checked_squares = set()
+        # Pre-fill with the move's own squares so we don't penalize bonus squares we just captured
+        checked_squares = {(r, c) for r, c, _, _ in move.placements}
+
         for r, c, _, _ in move.placements:
             for dr, dc in [(-1, 0), (1, 0), (0, -1), (0, 1)]:
                 nr, nc = r + dr, c + dc
