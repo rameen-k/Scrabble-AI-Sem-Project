@@ -1,12 +1,16 @@
 """
 FILE PURPOSE:
-The Scrabble referee and scorekeeper. Validates move geometry, direction, rack
-ownership, and dictionary words; computes exact scores; and provides SimState
-for fast AI lookahead search.
+Acts as the Scrabble referee, scorekeeper, and fast lookahead simulator.
+Takes: A Board, TileBag, optional dictionary lexicon, and player moves/actions.
+Work: Validates placement geometry, direction alignment, rack ownership, connectivity,
+      and dictionary words; computes exact scores (main word + cross-words + active
+      bonus squares + 50-point bingos); manages turns/endgame math; and provides
+      SimState for fast AI search rollouts.
+Returns: Validation results (bool, reason), integer scores, updated Move objects,
+         and cloned SimState instances.
 """
 
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Protocol, Set, Tuple, Union
 from engine.board import CENTER_SQUARE, Board, Move, PlacedTile
 from engine.tiles import TILE_DISTRIBUTION, TileBag, get_tile_points
 
@@ -14,37 +18,33 @@ BINGO_BONUS = 50
 MAX_CONSECUTIVE_SCORELESS_TURNS = 6
 
 
-class WordLookup(Protocol):
-    def is_word(self, word: str) -> bool:
-        ...
-
-
-LexiconLike = Union[WordLookup, Set[str], Callable[[str], bool]]
-
-
-def _check_dictionary(lexicon: Optional[LexiconLike], word: str) -> bool:
-    """Checks 'word' against a Trie/Lexicon object, Python set, or callable predicate."""
+def _is_valid_word(lexicon, word: str) -> bool:
+    """
+    Checks if a word is valid according to the provided dictionary.
+    How it works: Supports a Trie object (with .is_word) or a plain Python set/list of words.
+    Returns: bool (True if valid or no lexicon was given, False otherwise).
+    """
     if lexicon is None:
         return True
     upper_word = word.upper()
     if hasattr(lexicon, "is_word"):
         return bool(lexicon.is_word(upper_word))
-    if isinstance(lexicon, set):
-        return upper_word in lexicon
-    if callable(lexicon):
-        return bool(lexicon(upper_word))
-    raise TypeError("lexicon must implement .is_word(str), be a set[str], or be callable.")
+    return upper_word in lexicon
 
 
 def _extract_word_along_line(
     board: Board,
-    placement_map: Dict[Tuple[int, int], PlacedTile],
+    placement_map: dict[tuple[int, int], PlacedTile],
     start_r: int,
     start_c: int,
     dr: int,
     dc: int,
-) -> Tuple[str, List[Tuple[int, int, PlacedTile]]]:
-    """Walks backward and forward along (dr, dc) to read the complete contiguous word."""
+) -> tuple[str, list[tuple[int, int, PlacedTile]]]:
+    """
+    Reads one complete contiguous word passing through (start_r, start_c) along (dr, dc).
+    How it works: Steps backward to the first connected tile, then walks forward collecting letters.
+    Returns: (word_string, list of (row, col, PlacedTile) cells).
+    """
     r, c = start_r, start_c
     while board.in_bounds(r - dr, c - dc) and (
         board.get_tile(r - dr, c - dc) is not None or (r - dr, c - dc) in placement_map
@@ -52,8 +52,8 @@ def _extract_word_along_line(
         r -= dr
         c -= dc
 
-    letters: List[str] = []
-    cells: List[Tuple[int, int, PlacedTile]] = []
+    letters: list[str] = []
+    cells: list[tuple[int, int, PlacedTile]] = []
     while board.in_bounds(r, c):
         tile = placement_map.get((r, c)) or board.get_tile(r, c)
         if tile is None:
@@ -68,15 +68,20 @@ def _extract_word_along_line(
 
 def _score_word_cells(
     board: Board,
-    cells: List[Tuple[int, int, PlacedTile]],
-    new_positions: Set[Tuple[int, int]],
+    cells: list[tuple[int, int, PlacedTile]],
+    new_positions: set[tuple[int, int]],
 ) -> int:
-    """Applies DL/TL to newly placed tiles first, then DW/TW to the word sum."""
+    """
+    Calculates points for a single formed word.
+    How it works: Applies DL/TL multipliers to newly placed tiles first, then DW/TW to the sum.
+    Returns: int score for this single word.
+    """
     word_sum = 0
     word_multiplier = 1
 
     for r, c, tile in cells:
         pts = get_tile_points(tile.letter, tile.is_blank)
+        # NOTE: Bonus squares ONLY trigger for tiles placed on the current turn.
         if (r, c) in new_positions:
             bonus = board.get_bonus(r, c)
             if bonus == 'DL':
@@ -94,15 +99,20 @@ def _score_word_cells(
 
 def _collect_formed_words(
     board: Board, move: Move
-) -> Tuple[
-    Dict[Tuple[int, int], PlacedTile],
-    Optional[Tuple[str, List[Tuple[int, int, PlacedTile]]]],
-    List[Tuple[str, List[Tuple[int, int, PlacedTile]]]],
+) -> tuple[
+    dict[tuple[int, int], PlacedTile],
+    tuple[str, list[tuple[int, int, PlacedTile]]] | None,
+    list[tuple[str, list[tuple[int, int, PlacedTile]]]],
 ]:
-    """Finds the main word and all perpendicular cross-words created by 'move'."""
-    placement_map: Dict[Tuple[int, int], PlacedTile] = {
+    """
+    Finds the main word and all perpendicular cross-words formed by a move.
+    How it works: Scans along move.direction for the main word and perpendicular to it for each new tile.
+    Returns: (placement_map, main_word_entry_or_None, list_of_cross_word_entries).
+    """
+    sorted_placements = sorted(move.placements, key=lambda item: (item[0], item[1]))
+    placement_map: dict[tuple[int, int], PlacedTile] = {
         (r, c): PlacedTile(letter=letter.upper(), is_blank=is_blank)
-        for r, c, letter, is_blank in move.placements
+        for r, c, letter, is_blank in sorted_placements
     }
 
     if move.direction == 'H':
@@ -114,14 +124,14 @@ def _collect_formed_words(
     else:
         raise ValueError(f"Invalid move direction: {move.direction}")
 
-    first_r, first_c, _, _ = move.placements[0]
+    first_r, first_c, _, _ = sorted_placements[0]
     main_word, main_cells = _extract_word_along_line(
         board, placement_map, first_r, first_c, main_dr, main_dc
     )
     main_entry = (main_word, main_cells) if len(main_cells) >= 2 else None
 
-    cross_entries: List[Tuple[str, List[Tuple[int, int, PlacedTile]]]] = []
-    for r, c, _, _ in move.placements:
+    cross_entries: list[tuple[str, list[tuple[int, int, PlacedTile]]]] = []
+    for r, c, _, _ in sorted_placements:
         c_word, c_cells = _extract_word_along_line(
             board, placement_map, r, c, cross_dr, cross_dc
         )
@@ -131,8 +141,12 @@ def _collect_formed_words(
     return placement_map, main_entry, cross_entries
 
 
-def calculate_move_details(board: Board, move: Move) -> Tuple[int, List[str]]:
-    """Returns (total_score, list_of_cross_words) for a move on 'board'."""
+def calculate_move_details(board: Board, move: Move) -> tuple[int, list[str]]:
+    """
+    Computes both the total score and the list of perpendicular cross-words for a move.
+    How it works: Scores the main word, adds all perpendicular cross-words, and adds +50 if 7 tiles used.
+    Returns: (total_score: int, cross_words_formed: list[str]).
+    """
     if not move.placements:
         return 0, []
 
@@ -144,11 +158,12 @@ def calculate_move_details(board: Board, move: Move) -> Tuple[int, List[str]]:
         _, main_cells = main_entry
         total_score += _score_word_cells(board, main_cells, new_positions)
 
-    cross_words_formed: List[str] = []
+    cross_words_formed: list[str] = []
     for c_word, c_cells in cross_entries:
         total_score += _score_word_cells(board, c_cells, new_positions)
         cross_words_formed.append(c_word)
 
+    # NOTE: Playing all 7 tiles from the rack in one turn awards a +50 Bingo bonus.
     if len(move.placements) == 7:
         total_score += BINGO_BONUS
 
@@ -156,23 +171,31 @@ def calculate_move_details(board: Board, move: Move) -> Tuple[int, List[str]]:
 
 
 def calculate_move_score(board: Board, move: Move) -> int:
-    """Returns the integer point score of 'move' on 'board'."""
+    """
+    Computes the integer point score of a move on the given board.
+    How it works: Calls calculate_move_details and returns only the integer score.
+    Returns: int total points scored by the move.
+    """
     score, _ = calculate_move_details(board, move)
     return score
 
 
 @dataclass
 class SimState:
-    """Lightweight state container for fast Beam Search / multi-ply AI rollouts."""
+    """Lightweight game snapshot used for fast Beam Search lookahead branching."""
     board: Board
-    my_rack: List[str]
-    opp_rack: List[str]
-    unseen_pool: List[str]
+    my_rack: list[str]
+    opp_rack: list[str]
+    unseen_pool: list[str]
     my_score: int = 0
     opp_score: int = 0
 
     def clone(self) -> "SimState":
-        """Creates an independent fast copy for search tree branching."""
+        """
+        Creates a fast independent copy of this simulation state.
+        How it works: Clones the board and copies rack/pool lists without copying game history.
+        Returns: A new SimState instance.
+        """
         return SimState(
             board=self.board.clone(),
             my_rack=self.my_rack[:],
@@ -183,7 +206,11 @@ class SimState:
         )
 
     def apply_move(self, move: Move, is_my_turn: bool) -> int:
-        """Applies 'move' to a cloned/simulated state, updates score and rack, and returns points scored."""
+        """
+        Applies a move inside a simulated rollout and updates rack and score.
+        How it works: Places tiles on self.board, removes used tiles from active rack, and adds points.
+        Returns: int points scored by the move.
+        """
         pts = move.score if move.score > 0 else calculate_move_score(self.board, move)
         self.board.apply_move(move)
         active_rack = self.my_rack if is_my_turn else self.opp_rack
@@ -200,8 +227,12 @@ class SimState:
         return pts
 
     @staticmethod
-    def unseen_tiles_from_game(board: Board, my_rack: List[str]) -> List[str]:
-        """Computes all tiles not visible on the board or in 'my_rack' (bag + opponent rack)."""
+    def unseen_tiles_from_game(board: Board, my_rack: list[str]) -> list[str]:
+        """
+        Finds all tiles not currently on the board or in the active player's rack.
+        How it works: Starts from the 100-tile distribution and subtracts visible board and rack tiles.
+        Returns: list[str] of unseen tiles (bag + opponent's hidden rack) for sampling.
+        """
         counts = {letter: count for letter, (count, _) in TILE_DISTRIBUTION.items()}
         for r in range(15):
             for c in range(15):
@@ -215,7 +246,7 @@ class SimState:
             if counts.get(upper_t, 0) > 0:
                 counts[upper_t] -= 1
 
-        pool: List[str] = []
+        pool: list[str] = []
         for letter, rem in counts.items():
             pool.extend([letter] * rem)
         return pool
@@ -224,25 +255,34 @@ class SimState:
 class ScrabbleGame:
     def __init__(
         self,
-        player_names: Tuple[str, str] = ("Player 1", "Player 2"),
-        seed: Optional[int] = None,
-        lexicon: Optional[LexiconLike] = None,
+        player_names: tuple[str, str] = ("Player 1", "Player 2"),
+        seed: int | None = None,
+        lexicon=None,
     ):
-        """Sets up a 2-player game with an optional dictionary 'lexicon' for word validation."""
+        """
+        Starts a fresh 2-player Scrabble match.
+        How it works: Creates a Board and TileBag, deals 7 tiles to each player, and sets turn to 0.
+        Returns: None.
+        """
         self.board = Board()
         self.bag = TileBag(seed=seed)
         self.lexicon = lexicon
         self.player_names = list(player_names)
-        self.racks: List[List[str]] = [self.bag.draw(7), self.bag.draw(7)]
-        self.scores: List[int] = [0, 0]
+        self.racks: list[list[str]] = [self.bag.draw(7), self.bag.draw(7)]
+        self.scores: list[int] = [0, 0]
         self.current_player: int = 0
         self.consecutive_scoreless_turns: int = 0
         self.game_over: bool = False
-        self.winner: Optional[int] = None
-        self.move_history: List[dict] = []
+        self.winner: int | None = None
+        self.move_history: list[dict] = []
 
-    def validate_move(self, player_idx: int, move: Move) -> Tuple[bool, str]:
-        """Checks turn order, direction alignment, bounds, rack tiles, connectivity, and dictionary words."""
+    def validate_move(self, player_idx: int, move: Move) -> tuple[bool, str]:
+        """
+        Checks whether a proposed move obeys all Scrabble placement and dictionary rules.
+        How it works: Verifies turn order, direction match, bounds, rack tiles, continuity,
+                      center/adjacency connection, and dictionary validity (if lexicon is set).
+        Returns: (is_valid: bool, message: str).
+        """
         if self.game_over:
             return False, "Game is already over."
         if player_idx != self.current_player:
@@ -265,7 +305,7 @@ class ScrabbleGame:
         if len(set(coords)) != len(coords):
             return False, "Duplicate coordinates in move placements."
 
-        # Check straight line alignment and verify Move.direction matches placement axis
+        # NOTE: Ensure multi-tile placements form a straight line matching move.direction.
         rows = {r for r, _ in coords}
         cols = {c for _, c in coords}
         if len(rows) > 1 and len(cols) > 1:
@@ -275,7 +315,7 @@ class ScrabbleGame:
         if len(rows) > 1 and move.direction != 'V':
             return False, "Vertical tile placements must set direction='V'."
 
-        # Check player owns required letters/blanks
+        # Verify player owns every tile (or '?' blank) used in placements
         temp_rack = self.racks[player_idx][:]
         for _, _, letter, is_blank in move.placements:
             needed = '?' if is_blank else letter.upper()
@@ -283,7 +323,7 @@ class ScrabbleGame:
                 return False, f"Player rack lacks tile '{needed}'."
             temp_rack.remove(needed)
 
-        # Check continuity along placement line
+        # Verify there are no empty gaps between the first and last placed tile
         placement_set = set(coords)
         if len(rows) == 1 and len(cols) > 1:
             r = next(iter(rows))
@@ -296,7 +336,7 @@ class ScrabbleGame:
                 if (r, c) not in placement_set and self.board.get_tile(r, c) is None:
                     return False, "Gaps are not allowed between placed tiles."
 
-        # Check Turn 1 center square or adjacency to existing tiles
+        # Turn 1 must cover (7, 7) with 2+ letters; later turns must touch an existing tile
         if self.board.is_empty():
             if CENTER_SQUARE not in placement_set:
                 return False, "First move must cover the center square (7, 7)."
@@ -311,7 +351,7 @@ class ScrabbleGame:
             if not touches_existing:
                 return False, "Move must connect to at least one existing tile on the board."
 
-        # Dictionary check for main word and all perpendicular cross-words
+        # NOTE: Validates main word and all cross-words when a lexicon is provided (essential for Human plays).
         if self.lexicon is not None:
             _, main_entry, cross_entries = _collect_formed_words(self.board, move)
             formed_words = []
@@ -322,13 +362,17 @@ class ScrabbleGame:
             if not formed_words:
                 return False, "Move does not form any valid 2+ letter word."
             for word in formed_words:
-                if not _check_dictionary(self.lexicon, word):
+                if not _is_valid_word(self.lexicon, word):
                     return False, f"'{word}' is not in the dictionary."
 
         return True, "Valid move."
 
     def play_move(self, move: Move) -> Move:
-        """Executes a validated move, updates score and board, refills rack, and checks game end."""
+        """
+        Executes a legal move on the board and advances the turn.
+        How it works: Validates move, scores it, updates board & rack, refills from bag, and checks game end.
+        Returns: The executed Move object with .score and .cross_words populated.
+        """
         is_valid, reason = self.validate_move(self.current_player, move)
         if not is_valid:
             raise ValueError(f"Illegal move: {reason}")
@@ -356,6 +400,7 @@ class ScrabbleGame:
             "cross_words": cross_words,
         })
 
+        # NOTE: Game ends immediately if the bag is empty and the current player empties their rack.
         if self.bag.is_empty() and len(self.racks[self.current_player]) == 0:
             self._finalize_endgame(finisher_idx=self.current_player)
         else:
@@ -363,8 +408,12 @@ class ScrabbleGame:
 
         return move
 
-    def exchange_tiles(self, tiles_to_exchange: List[str]) -> None:
-        """Exchanges chosen rack tiles for new bag tiles and counts as a scoreless turn."""
+    def exchange_tiles(self, tiles_to_exchange: list[str]) -> None:
+        """
+        Swaps selected tiles from the current player's rack with the bag.
+        How it works: Removes tiles from rack, swaps via TileBag, increments scoreless turns, and switches player.
+        Returns: None.
+        """
         if self.game_over:
             raise ValueError("Game is already over.")
 
@@ -391,7 +440,11 @@ class ScrabbleGame:
             self.current_player = 1 - self.current_player
 
     def pass_turn(self) -> None:
-        """Passes the current turn; 6 consecutive scoreless turns ends the game."""
+        """
+        Passes the current player's turn without placing or swapping tiles.
+        How it works: Increments scoreless turn counter and ends game if 6 consecutive scoreless turns occur.
+        Returns: None.
+        """
         if self.game_over:
             raise ValueError("Game is already over.")
 
@@ -406,8 +459,13 @@ class ScrabbleGame:
         else:
             self.current_player = 1 - self.current_player
 
-    def _finalize_endgame(self, finisher_idx: Optional[int]) -> None:
-        """Applies final rack point deductions and finisher bonus."""
+    def _finalize_endgame(self, finisher_idx: int | None) -> None:
+        """
+        Applies official end-of-game rack point adjustments and sets the winner.
+        How it works: Subtracts leftover rack points from each player; if one player emptied their rack,
+                      adds the opponent's leftover points to the finisher's score.
+        Returns: None.
+        """
         rack_penalties = [
             sum(get_tile_points(t, is_blank=(t == '?')) for t in rack)
             for rack in self.racks

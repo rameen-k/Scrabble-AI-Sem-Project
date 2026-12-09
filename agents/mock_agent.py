@@ -1,29 +1,41 @@
 """
 FILE PURPOSE:
-Mock AI agent that selects a legal move and generates realistic multi-depth
-SearchNode telemetry. Allows the Pygame split-screen visualizer and search-tree
-panel to be built and tested in parallel with the real AI agents.
+Provides a placeholder AI agent that returns realistic multi-depth SearchNode
+trees so the Pygame split-screen visualizer can be built and tested in parallel
+before Beam Search is finished.
+Takes: Current Board, player rack, list of legal Moves, and remaining bag count.
+Work: Picks the top-scoring legal move and builds a sample 2-ply SearchNode tree
+      marking chosen, explored, and out-of-beam nodes.
+Returns: AgentAction populated with sample search-tree telemetry.
 """
 
-from typing import List
 from agents.base import AgentAction, BaseAgent, SearchNode
 from engine.board import Board, Move
 
 
 class MockAgent(BaseAgent):
     def __init__(self, name: str = "Mock Beam Search", beam_width: int = 3):
-        """Initializes a mock agent with configurable simulated beam width."""
+        """
+        Creates a mock AI agent with a configurable simulated beam width.
+        How it works: Stores agent name and beam_width for fake tree expansion.
+        Returns: None.
+        """
         super().__init__(name=name)
         self.beam_width = beam_width
 
     def choose_action(
         self,
         board: Board,
-        rack: List[str],
-        legal_moves: List[Move],
+        rack: list[str],
+        legal_moves: list[Move],
         bag_remaining: int,
     ) -> AgentAction:
-        """Picks the highest-scoring legal move and builds a sample 2-ply SearchNode tree."""
+        """
+        Selects the highest-scoring legal move and builds a sample 2-ply search tree.
+        How it works: Ranks legal_moves by score, keeps top beam_width candidates at depth 1,
+                      adds two simulated opponent replies at depth 2, and marks others pruned.
+        Returns: AgentAction with move and SearchNode list for UI testing.
+        """
         if not legal_moves:
             if bag_remaining >= 7 and rack:
                 return AgentAction(action_type="EXCHANGE", exchange_tiles=rack[:2])
@@ -33,7 +45,7 @@ class MockAgent(BaseAgent):
         best_move = ranked[0]
         top_candidates = ranked[: min(6, len(ranked))]
 
-        tree: List[SearchNode] = [
+        tree: list[SearchNode] = [
             SearchNode(node_id=0, parent_id=None, depth=0, word="ROOT", raw_score=0, eval_score=0.0, status="chosen")
         ]
 
@@ -57,7 +69,7 @@ class MockAgent(BaseAgent):
             )
             next_id += 1
 
-            # Simulate Depth-2 determinized opponent reply nodes for moves inside the beam
+            # NOTE: Simulates Depth-2 determinized opponent replies for moves inside the beam.
             if in_beam:
                 for reply_idx, reply_word in enumerate(("OPP_A", "OPP_B")):
                     reply_status = "chosen" if (idx == 0 and reply_idx == 0) else "explored"
