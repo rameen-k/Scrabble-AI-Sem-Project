@@ -2,16 +2,18 @@
 FILE PURPOSE:
 Headless multi-core AI tournament benchmark comparing Random, Greedy,
 Heuristic, and Beam Search with Determinization across Win Rate %, Avg Score,
-and Avg Decision Time (ms). Prints a head-to-head table with 95% margins.
+and Avg Decision Time (ms). Prints head-to-head tables with 95% confidence
+intervals and exports per-game scores & turn trajectories to JSON for plotting.
 
 Examples:
   python benchmark.py --games 20
-  python benchmark.py --games 100 --pairs Greedy:Beam,Heuristic:Beam --beam 5
+  python benchmark.py --games 20 --pairs Greedy:Beam,Heuristic:Beam --json benchmark_results.json
   python benchmark.py --games 50 --pairs Heuristic:Beam --samples 8 --opp-weight 0.3
-  python benchmark.py --games 200 --pairs Greedy:Heuristic --danger-weight 0 --leave-weight 1.5
+  python benchmark.py --games 100 --pairs Greedy:Heuristic --danger-weight 0 --leave-weight 1.5
 """
 
 import argparse
+import json
 import math
 import os
 import statistics
@@ -37,6 +39,7 @@ def init_worker(dict_path: str = "data/enable1.txt"):
 
 
 def _compute_cross_checks(board):
+    """Precomputes valid perpendicular letters for every empty square."""
     h_cross = [[None] * 15 for _ in range(15)]
     v_cross = [[None] * 15 for _ in range(15)]
 
@@ -71,6 +74,7 @@ def _compute_cross_checks(board):
 
 
 def get_legal_moves(board, rack):
+    """Anchor + cross-check pruned move generator with exact move scores."""
     moves = []
     rack_len = len(rack)
     if rack_len == 0:
@@ -214,6 +218,7 @@ def play_single_game(args):
     ]
     total_ms = [0.0, 0.0]
     move_counts = [0, 0]
+    score_history = [[0], [0]]
     turns = 0
 
     while not game.game_over and turns < 200:
@@ -235,9 +240,20 @@ def play_single_game(args):
         if not acted:
             game.pass_turn()
 
+        score_history[idx].append(game.scores[idx])
+
     avg_ms_0 = total_ms[0] / max(1, move_counts[0])
     avg_ms_1 = total_ms[1] / max(1, move_counts[1])
-    return p0_name, p1_name, game.scores[0], game.scores[1], avg_ms_0, avg_ms_1
+    return (
+        p0_name,
+        p1_name,
+        game.scores[0],
+        game.scores[1],
+        avg_ms_0,
+        avg_ms_1,
+        score_history[0],
+        score_history[1],
+    )
 
 
 def parse_pairs(pairs_arg: str):
@@ -268,6 +284,7 @@ def run_tournament(
     beam_cfg: dict = None,
     heur_cfg: dict = None,
     seed_start: int = 1000,
+    json_out: str = "",
 ):
     beam_cfg = beam_cfg or {}
     heur_cfg = heur_cfg or {}
@@ -290,7 +307,10 @@ def run_tournament(
             seed += 1
 
     used_agents = sorted({n for pair in pairs for n in pair}, key=AGENT_NAMES.index)
-    stats = {name: {"wins": 0, "games": 0, "score": 0, "ms": 0.0} for name in used_agents}
+    stats = {
+        name: {"wins": 0, "games": 0, "score": 0, "ms": 0.0, "scores_list": [], "trajectories": []}
+        for name in used_agents
+    }
     h2h = {
         pair: {"a_wins": 0, "b_wins": 0, "ties": 0, "a_score": 0, "b_score": 0, "diffs": []}
         for pair in pairs
@@ -314,13 +334,18 @@ def run_tournament(
     ) as pool:
         futures = [pool.submit(play_single_game, task) for task in tasks]
         for done_count, future in enumerate(as_completed(futures), start=1):
-            p0, p1, s0, s1, ms0, ms1 = future.result()
+            p0, p1, s0, s1, ms0, ms1, hist0, hist1 = future.result()
             stats[p0]["games"] += 1
             stats[p1]["games"] += 1
             stats[p0]["score"] += s0
             stats[p1]["score"] += s1
             stats[p0]["ms"] += ms0
             stats[p1]["ms"] += ms1
+            stats[p0]["scores_list"].append(s0)
+            stats[p1]["scores_list"].append(s1)
+            stats[p0]["trajectories"].append(hist0)
+            stats[p1]["trajectories"].append(hist1)
+
             if s0 > s1:
                 stats[p0]["wins"] += 1
             elif s1 > s0:
@@ -394,6 +419,58 @@ def run_tournament(
             verdict = "no clear difference"
         print(f"{a + ' vs ' + b:<22} | {mean:>+7.1f} +/- {half:>5.1f}      | {verdict}")
 
+    if json_out:
+        payload = {
+            "agents": {
+                name: {
+                    "win_rate": round((stats[name]["wins"] / max(1, stats[name]["games"])) * 100.0, 2),
+                    "avg_score": round(stats[name]["score"] / max(1, stats[name]["games"]), 2),
+                    "avg_ms": round(stats[name]["ms"] / max(1, stats[name]["games"]), 3),
+                    "scores": stats[name]["scores_list"],
+                    "trajectories": stats[name]["trajectories"],
+                }
+                for name in used_agents
+            },
+            "h2h": [
+                {
+                    "matchup": f"{a} vs {b}",
+                    "a": a,
+                    "b": b,
+                    "a_wins": rec["a_wins"],
+                    "b_wins": rec["b_wins"],
+                    "ties": rec["ties"],
+                    "a_win_pct": round(
+                        ((rec["a_wins"] + 0.5 * rec["ties"]) / max(1, rec["a_wins"] + rec["b_wins"] + rec["ties"]))
+                        * 100.0,
+                        2,
+                    ),
+                    "win_margin": round(
+                        1.96
+                        * math.sqrt(
+                            max(
+                                ((rec["a_wins"] + 0.5 * rec["ties"]) / max(1, rec["a_wins"] + rec["b_wins"] + rec["ties"]))
+                                * (1 - ((rec["a_wins"] + 0.5 * rec["ties"]) / max(1, rec["a_wins"] + rec["b_wins"] + rec["ties"]))),
+                                1e-9,
+                            )
+                            / max(1, rec["a_wins"] + rec["b_wins"] + rec["ties"])
+                        )
+                        * 100.0,
+                        2,
+                    ),
+                    "mean_diff": round(statistics.mean(rec["diffs"]), 2) if rec["diffs"] else 0.0,
+                    "diff_margin": round(1.96 * statistics.stdev(rec["diffs"]) / math.sqrt(len(rec["diffs"])), 2)
+                    if len(rec["diffs"]) >= 2
+                    else 0.0,
+                    "diffs": rec["diffs"],
+                }
+                for (a, b), rec in h2h.items()
+                if (rec["a_wins"] + rec["b_wins"] + rec["ties"]) > 0
+            ],
+        }
+        with open(json_out, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+        print(f"\nSaved benchmark data to {json_out}")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run headless Scrabble AI tournament.")
@@ -410,12 +487,13 @@ if __name__ == "__main__":
     parser.add_argument("--opp-weight", type=float, default=0.4, help="Beam: weight on opponent's expected reply")
     parser.add_argument("--raw-picks", type=int, default=2, help="Beam: extra top raw-score moves added to the beam")
     parser.add_argument("--no-endgame", action="store_true", help="Beam: disable the exact endgame search")
-    parser.add_argument("--endgame-depth", type=int, default=4, help="Beam: endgame search depth in plies (even numbers work best)")
+    parser.add_argument("--endgame-depth", type=int, default=4, help="Beam: endgame search depth in plies")
     parser.add_argument("--endgame-time", type=float, default=2.0, help="Beam: seconds allowed per endgame decision")
     parser.add_argument("--leave-weight", type=float, default=1.0, help="Heuristic: multiplier on rack-leave term")
     parser.add_argument("--danger-weight", type=float, default=1.0, help="Heuristic: multiplier on open-bonus-square penalty")
     parser.add_argument("--endgame-weight", type=float, default=1.0, help="Heuristic: multiplier on held-tile points when bag is empty")
-    parser.add_argument("--seed-start", type=int, default=1000, help="First game seed. Change it for an independent sample of games")
+    parser.add_argument("--seed-start", type=int, default=1000, help="First game seed")
+    parser.add_argument("--json", type=str, default="benchmark_results.json", help="Path to export JSON metrics")
     args = parser.parse_args()
 
     run_tournament(
@@ -437,5 +515,5 @@ if __name__ == "__main__":
             "danger_weight": args.danger_weight,
             "endgame_weight": args.endgame_weight,
         },
+        json_out=args.json,
     )
-    
